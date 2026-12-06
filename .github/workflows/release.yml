@@ -100,5 +100,6 @@ jobs:
           - Press **`l`** anytime to switch UI language (`EN` ↔ `IT`), **`b`** to lock Baseline, **`m`** to bookmark positions.
           EOF
           gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "WiFiMeter $TAG" \
             --notes-file release_notes.md
