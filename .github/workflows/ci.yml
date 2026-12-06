@@ -7,22 +7,58 @@ on:
     branches: [main]
 
 jobs:
-  build:
+  linux:
+    name: Linux (${{ matrix.compiler }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
         compiler: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install compiler
+      - name: Install Clang
         if: matrix.compiler == 'clang'
         run: sudo apt-get update && sudo apt-get install -y clang
-
-      - name: Build with strict warnings (-Werror)
+      - name: Build with -Werror
         run: make CC=${{ matrix.compiler }} CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=c11"
-
-      - name: Smoke test CLI (--help)
+      - name: Smoke test CLI
         run: |
           ./wifimeter --help
           ./wifimeter --lang it --help
+
+  macos:
+    name: macOS (CoreWLAN)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with -Werror
+        run: make CC=clang CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=c11" OBJCFLAGS="-O2 -Wall -Wextra -Werror -fobjc-arc"
+      - name: Smoke test CLI
+        run: |
+          ./wifimeter --help
+          ./wifimeter --lang it --help
+
+  windows:
+    name: Windows (${{ matrix.toolchain }})
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        toolchain: [mingw, msvc]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with MinGW-w64 (GCC -Werror)
+        if: matrix.toolchain == 'mingw'
+        shell: bash
+        run: |
+          gcc -O2 -Wall -Wextra -Wpedantic -Werror -std=c11 -o wifimeter.exe wifimeter.c -lwlanapi -liphlpapi -lws2_32 -lm
+          ./wifimeter.exe --help
+          ./wifimeter.exe --lang it --help
+      - name: Build with MSVC (cl.exe)
+        if: matrix.toolchain == 'msvc'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile & smoke test MSVC
+        if: matrix.toolchain == 'msvc'
+        shell: cmd
+        run: |
+          cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.lib
+          wifimeter.exe --help
+          wifimeter.exe --lang it --help

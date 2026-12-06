@@ -1,14 +1,14 @@
 <h1 align="center">WiFiMeter (<code>wifimeter</code>)</h1>
 
 <p align="center">
-  <strong>Real-Time Wi-Fi Signal, MIMO Chain &amp; Link-Health Analyzer for Modem &amp; Antenna Placement — 100% Pure C11 (Linux <code>nl80211</code>).</strong>
+  <strong>Real-Time Wi-Fi Signal, MIMO Chain &amp; Link-Health Analyzer for Modem &amp; Antenna Placement — Pure C11 (Linux, Windows &amp; macOS).</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/tonythewizard/wifimeter/actions/workflows/ci.yml"><img src="https://github.com/tonythewizard/wifimeter/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/C11-Zero%20Dependencies-00599C.svg" alt="C11 Zero Dependencies" />
-  <img src="https://img.shields.io/badge/Linux-nl80211%20Direct-2ea44f.svg" alt="Linux nl80211 Direct" />
+  <img src="https://img.shields.io/badge/C11-Zero%20External%20Deps-00599C.svg" alt="C11 Zero External Dependencies" />
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-2ea44f.svg" alt="Linux Windows macOS" />
   <img src="https://img.shields.io/badge/UI-EN%20%7C%20IT-informational.svg" alt="Bilingual UI EN/IT" />
 </p>
 
@@ -20,7 +20,7 @@
 
 ### Why WiFiMeter?
 
-Most Wi-Fi signal tools either show a single crude percentage, shell out to `iw` / `nmcli` every second, or drag in heavy Python / `ncurses` / `libnl` runtimes. **WiFiMeter** is engineered from the ground up as a **single-file, zero-dependency ISO C11 binary** (~45 KB) that talks directly to the Linux kernel over raw `AF_NETLINK` (`NETLINK_GENERIC` → `nl80211`) sockets and turns your terminal into a precision RF alignment instrument.
+Most Wi-Fi signal tools either show a single crude percentage, shell out to `iw` / `netsh` / `wdutil` every second, or drag in heavy Python / `ncurses` / `libnl` runtimes. **WiFiMeter** is engineered from the ground up as a **zero-dependency ISO C11 native binary** (~45 KB) that talks directly to each OS's native wireless stack (**Linux `nl80211`**, **Windows `wlanapi` + `iphlpapi`**, **macOS `CoreWLAN`**) and turns your terminal into a precision RF alignment instrument.
 
 #### 1. Purpose-Built for Placing Modems, Routers & External Antennas
 - **Live 5-Bar Curved Wi-Fi Icon & Sub-Character dBm Meter:** Instant visual signal grade (`EXCELLENT` → `CRITICAL`) paired with a smooth sub-character horizontal gauge (`-95` to `-30 dBm`) featuring live **Peak Hold (`┃`)** and **Baseline (`│`)** markers.
@@ -34,18 +34,18 @@ Most Wi-Fi signal tools either show a single crude percentage, shell out to `iw`
 - **Interference & Retry Detection:** Computes **live & cumulative TX Retry Rate (%)** alongside TX Failures, RX Misc Drops, Beacon Loss, AP ACK Signal (`last` / `avg`), SNR, Noise Floor (from `NL80211_CMD_GET_SURVEY`, with clearly marked `-95 dBm*` estimate when hardware noise is unreported), RX power in `pW / nW / µW`, and equivalent FSPL distance.
 - **Full Wi-Fi 4/5/6/7 Rate Inspection:** Decodes `TX` and `RX` bitrates with exact **MCS index, NSS (`1×1` / `2×2` / `4×4`), channel width (`20–320 MHz`), Guard Interval (`0.8 / 1.6 / 3.2 µs`)**, kernel expected throughput, and live `↓ / ↑` traffic.
 
-#### 3. Extreme Efficiency & Zero External Dependencies
-- **Pure C11 + Linux Kernel Headers Only:** Links solely against `libc` and `libm` (`-lm`). No `libnl`, no `ncurses`, no `iw`, no `NetworkManager`, no Python.
-- **Flicker-Free Double-Buffered TUI:** Renders the entire frame into a single memory buffer and flushes in one `write()` call on the alternate screen buffer, cleanly restoring terminal state on `SIGINT` / `SIGTERM` and adapting live to `SIGWINCH` resizes.
+#### 3. Cross-Platform Efficiency & Zero Third-Party Dependencies
+- **Native OS APIs Only:** Uses solely system headers/libraries — **Linux** (`libc` + `libm`, raw `nl80211`), **Windows** (`wlanapi`, `iphlpapi`, `ws2_32`), **macOS** (`CoreWLAN`, `Foundation`). No `libnl`, no `ncurses`, no subprocesses, no Python.
+- **Flicker-Free Double-Buffered TUI:** Renders the entire frame into a single memory buffer and flushes in one write call on the alternate screen buffer (with UTF-8 + Virtual Terminal ANSI support on Windows 10/11), cleanly restoring terminal state on exit and adapting live to terminal resizes.
 - **Instant Bilingual UI (`EN` / `IT`):** Defaults to English; press **`l`** at any time to toggle smoothly between **English** and **Italian** without resetting your session stats, baseline, or history (or launch with `--lang it`).
-- **Automatic Fallback:** Gracefully falls back to `/proc/net/wireless` on legacy WEXT-only drivers, and resolves hidden/driver-omitted SSIDs via `NL80211_CMD_GET_SCAN`.
+- **Graceful Fallback:** On Linux, falls back to `/proc/net/wireless` on legacy WEXT-only drivers and resolves hidden/driver-omitted SSIDs via `NL80211_CMD_GET_SCAN`.
 
 ---
 
 ## Quick Start
 
-### Build & Run
-Only `gcc` (or `clang`), standard Linux headers (`linux/nl80211.h`), and `make` are required — **no root privileges needed**:
+### Linux
+Requires `gcc` (or `clang`), standard Linux headers (`linux/nl80211.h`), and `make` — **no root privileges needed**:
 
 ```bash
 git clone https://github.com/tonythewizard/wifimeter.git
@@ -54,11 +54,35 @@ make
 ./wifimeter
 ```
 
-### Install to `~/.local/bin`
+Install into `~/.local/bin`:
 ```bash
 make install
-wifimeter
 ```
+
+### Windows (10 / 11)
+Works natively in **Windows Terminal**, PowerShell, or `cmd.exe` — zero external libraries required:
+
+```powershell
+# MinGW-w64 (MSYS2 / GCC)
+gcc -O2 -Wall -Wextra -std=c11 -o wifimeter.exe wifimeter.c -lwlanapi -liphlpapi -lws2_32 -lm
+
+# Or MSVC (Developer Command Prompt)
+cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.lib
+
+.\wifimeter.exe
+```
+
+### macOS (Apple Silicon & Intel)
+Requires Xcode Command Line Tools (`xcode-select --install`):
+
+```bash
+git clone https://github.com/tonythewizard/wifimeter.git
+cd wifimeter
+make
+./wifimeter
+```
+
+> **macOS Privacy Note:** Starting with macOS 14 Sonoma, Apple requires Location Services permission for terminal apps to read SSID/BSSID; signal strength (RSSI), hardware noise floor, SNR, channel, width, and TX rate work immediately regardless.
 
 ### CLI Options
 ```text
@@ -119,14 +143,19 @@ wifimeter --once
 
 ---
 
-## Architecture Overview
+## Architecture & Platform Capabilities
 
-| Layer | Kernel / System Interface | Purpose |
-| --- | --- | --- |
-| **Radio & Link** | `NETLINK_GENERIC` → `nl80211` (`GET_INTERFACE`, `GET_STATION`, `GET_SURVEY`, `GET_SCAN`) | RSSI, per-chain MIMO, ACK signal, TX/RX MCS/NSS/GI, retries, airtime, noise |
-| **Legacy Fallback** | `/proc/net/wireless` | Signal & noise fallback on non-`nl80211` drivers |
-| **Network & Driver** | `/sys/class/net/<iface>/device/uevent`, `getifaddrs()`, `/proc/net/route` | Auto interface discovery, kernel driver name, local IPv4 & gateway |
-| **Renderer** | Raw POSIX `termios` + `ioctl(TIOCGWINSZ)` + single-`write()` ANSI 256-color buffer | Zero-flicker responsive TUI with exact UTF-8 visual width alignment |
+| Capability | Linux (`nl80211`) | Windows (`wlanapi` + `iphlpapi`) | macOS (`CoreWLAN`) |
+| --- | :---: | :---: | :---: |
+| **Live RSSI (dBm), Bars, History Graph, Baseline, Jitter, Bookmarks, CSV** | ✅ | ✅ | ✅ |
+| **SSID, BSSID, Wi-Fi Standard (4/5/6/7), Band, Channel, IPv4, Gateway, MAC** | ✅ | ✅ | ✅* |
+| **Live RX / TX Throughput & Packet / Error Counters** | ✅ | ✅ | ✅ |
+| **TX / RX Link Bitrate** | ✅ TX & RX + MCS/NSS/GI | ✅ TX & RX | ✅ TX |
+| **Hardware Noise Floor & Real SNR** | ✅ *(driver survey / est.)* | Estimated (`-95 dBm*`) | ✅ Native |
+| **Per-Antenna MIMO Chains (`Ant 0..N`) & `Δ dB` Imbalance** | ✅ | — *(OS API limit)* | — *(OS API limit)* |
+| **Live TX Retry Rate & AP ACK Signal** | ✅ | — *(OS API limit)* | — *(OS API limit)* |
+
+*\*macOS may redact SSID/BSSID unless Location Services are enabled for your terminal app.*
 
 ---
 

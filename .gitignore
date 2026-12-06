@@ -1,4 +1,7 @@
 wifimeter
+wifimeter.exe
 *.o
+*.obj
+*.pdb
 wifimeter_posizioni.csv
 wifimeter_positions.csv

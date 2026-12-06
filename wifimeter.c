@@ -1,25 +1,24 @@
 /*
- * WiFiMeter - Analizzatore Live Segnale Wi-Fi per Posizionamento Modem & Antenne
- * Puro C (C11) + Linux Generic Netlink (nl80211) — zero dipendenze esterne.
+ * WiFiMeter - Real-Time Wi-Fi Signal & MIMO Analyzer for Modem & Antenna Placement
+ * Pure C11 — Cross-Platform (Linux nl80211, Windows Native Wi-Fi API, macOS CoreWLAN).
  *
- * Compilazione:
- *   gcc -O2 -Wall -Wextra -std=c11 -o wifimeter wifimeter.c -lm
+ * Build:
+ *   Linux:   gcc -O2 -Wall -Wextra -std=c11 -o wifimeter wifimeter.c -lm
+ *   Windows: gcc -O2 -Wall -Wextra -std=c11 -o wifimeter.exe wifimeter.c -lwlanapi -liphlpapi -lws2_32 -lm
+ *   macOS:   clang -O2 -Wall -Wextra -o wifimeter wifimeter.c platform_macos.m -framework CoreWLAN -framework Foundation -lm
  */
 
-#define _GNU_SOURCE
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 
-#include <arpa/inet.h>
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <ifaddrs.h>
-#include <linux/genetlink.h>
-#include <linux/netlink.h>
-#include <linux/nl80211.h>
 #include <math.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -27,20 +26,56 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <wlanapi.h>
+#include <iphlpapi.h>
+#include <conio.h>
+#include <io.h>
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#ifdef _MSC_VER
+#pragma comment(lib, "wlanapi.lib")
+#pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "ws2_32.lib")
+#endif
+#else
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <termios.h>
-#include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
+#include <linux/nl80211.h>
+#endif
+#endif
+
+#include "wifimeter_types.h"
 
 /* ============================================================================
  * Costanti e configurazione
  * ========================================================================== */
 
-#define MAX_IFACES          16
-#define MAX_CHAINS          8
 #define HISTORY_LEN         120
 #define MAX_BOOKMARKS       16
 #define DEFAULT_INTERVAL_MS 500
@@ -369,100 +404,8 @@ static const UiStrings STR[2] = {
 };
 
 /* ============================================================================
- * Strutture dati
+ * Strutture dati applicazione
  * ========================================================================== */
-
-typedef struct {
-    bool valid;
-    double mbps;
-    uint8_t mcs;
-    uint8_t nss;
-    uint16_t width_mhz;
-    bool is_eht;
-    bool is_he;
-    bool is_vht;
-    bool is_ht;
-    bool short_gi;
-    int8_t gi_code; /* HE/EHT GI enum */
-    bool has_mcs;
-    bool has_nss;
-} RateInfo;
-
-typedef struct {
-    bool connected;
-    bool from_nl80211;
-    char ifname[IF_NAMESIZE];
-    unsigned int ifindex;
-    char driver[64];
-    char mac_str[24];
-    char ipv4[32];
-    char gateway[32];
-
-    char ssid[64];
-    char bssid[24];
-    uint32_t iftype;
-    uint32_t freq_mhz;
-    uint32_t center_freq1_mhz;
-    uint16_t chan_width_mhz;
-    int channel;
-    double tx_power_dbm;
-    bool has_tx_power;
-
-    /* Segnale */
-    bool has_signal;
-    int signal_dbm;
-    bool has_signal_avg;
-    int signal_avg_dbm;
-    bool has_ack_signal;
-    int ack_signal_dbm;
-    bool has_ack_signal_avg;
-    int ack_signal_avg_dbm;
-    bool has_beacon_signal;
-    int beacon_signal_dbm;
-
-    /* Per-chain / MIMO */
-    int num_chains;
-    int chain_signal[MAX_CHAINS];
-    int num_chains_avg;
-    int chain_signal_avg[MAX_CHAINS];
-
-    /* Survey / Rumore */
-    bool has_noise;
-    int noise_dbm;
-    bool has_survey_time;
-    uint64_t survey_active_ms;
-    uint64_t survey_busy_ms;
-    uint64_t survey_rx_ms;
-    uint64_t survey_tx_ms;
-
-    /* Velocità & Traffico */
-    RateInfo tx_rate;
-    RateInfo rx_rate;
-    bool has_expected_tp;
-    double expected_tp_mbps;
-
-    uint64_t rx_bytes;
-    uint64_t tx_bytes;
-    uint64_t rx_packets;
-    uint64_t tx_packets;
-    uint64_t tx_retries;
-    uint64_t tx_failed;
-    uint64_t rx_drop_misc;
-    uint64_t beacon_loss;
-    uint32_t connected_time_s;
-    uint32_t inactive_time_ms;
-    uint16_t beacon_interval;
-    uint8_t dtim_period;
-    bool has_bss_param;
-
-    /* Derivati dal delta temporale */
-    double rx_bps;
-    double tx_bps;
-    double live_retry_pct;
-    double total_retry_pct;
-    double channel_busy_pct;
-    bool has_channel_busy_pct;
-} WifiMetrics;
 
 typedef struct {
     int id;
@@ -519,9 +462,15 @@ typedef struct {
 /* Stato globale per segnali e terminale */
 static volatile sig_atomic_t g_running = 1;
 static volatile sig_atomic_t g_resized = 0;
+static bool g_alt_screen = false;
+#ifdef _WIN32
+static DWORD g_orig_out_mode = 0;
+static UINT g_orig_out_cp = 0;
+static bool g_win_mode_saved = false;
+#else
 static struct termios g_orig_termios;
 static bool g_raw_mode = false;
-static bool g_alt_screen = false;
+#endif
 
 /* ============================================================================
  * Buffer di output per rendering flicker-free
@@ -570,7 +519,9 @@ static void sb_append(StrBuf *sb, const char *s) {
     sb_append_n(sb, s, strlen(s));
 }
 
+#if defined(__GNUC__) || defined(__clang__)
 static void sb_printf(StrBuf *sb, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#endif
 static void sb_printf(StrBuf *sb, const char *fmt, ...) {
     char tmp[1024];
     va_list ap;
@@ -651,22 +602,123 @@ static void sb_append_cell(StrBuf *sb, const char *s, int target_w) {
 }
 
 /* ============================================================================
- * Utilità tempo, terminale e conversioni RF
+ * Utilità tempo, terminale portabile (Linux / macOS / Windows) e conversioni RF
  * ========================================================================== */
 
+static void term_write(const char *data, size_t len) {
+    if (!data || len == 0) return;
+#ifdef _WIN32
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleMode(hOut, &mode)) {
+        DWORD written = 0;
+        WriteFile(hOut, data, (DWORD)len, &written, NULL);
+    } else {
+        (void)fwrite(data, 1, len, stdout);
+        fflush(stdout);
+    }
+#else
+    (void)!write(STDOUT_FILENO, data, len);
+#endif
+}
+
 static double now_monotonic(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq = {0};
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (freq.QuadPart > 0) ? ((double)now.QuadPart / (double)freq.QuadPart) : 0.0;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+#endif
 }
 
 static void format_wall_time(char *buf, size_t sz) {
     time_t t = time(NULL);
     struct tm tm;
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
     localtime_r(&t, &tm);
+#endif
     strftime(buf, sz, "%H:%M:%S", &tm);
 }
 
+#ifdef _WIN32
+static BOOL WINAPI win_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_CLOSE_EVENT) {
+        g_running = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void term_restore(void) {
+    if (g_alt_screen) {
+        const char *seq = "\x1b[?25h\x1b[0m\x1b[?1049l";
+        term_write(seq, strlen(seq));
+        g_alt_screen = false;
+    }
+    if (g_win_mode_saved) {
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hOut != INVALID_HANDLE_VALUE) SetConsoleMode(hOut, g_orig_out_mode);
+        if (g_orig_out_cp) SetConsoleOutputCP(g_orig_out_cp);
+        g_win_mode_saved = false;
+    }
+}
+
+static void term_enter_ui(void) {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    g_orig_out_cp = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleMode(hOut, &mode)) {
+        g_orig_out_mode = mode;
+        g_win_mode_saved = true;
+        SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        const char *seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
+        term_write(seq, strlen(seq));
+        g_alt_screen = true;
+    }
+    SetConsoleCtrlHandler(win_ctrl_handler, TRUE);
+}
+
+static void get_term_size(int *cols, int *rows) {
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        *cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        *rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+        if (*cols > 0 && *rows > 0) return;
+    }
+    *cols = 112;
+    *rows = 36;
+}
+
+static bool wait_for_key(double wait_s, char *out_ch) {
+    int ms = (int)(wait_s * 1000.0);
+    if (ms < 10) ms = 10;
+    int elapsed = 0;
+    while (elapsed < ms && g_running) {
+        if (_kbhit()) {
+            int k = _getch();
+            if (k == 0 || k == 0xE0) {
+                (void)_getch(); /* ignore extended key prefix */
+                return false;
+            }
+            *out_ch = (char)k;
+            return true;
+        }
+        Sleep(15);
+        elapsed += 15;
+    }
+    return false;
+}
+#else
 static void handle_signal(int sig) {
     if (sig == SIGWINCH) {
         g_resized = 1;
@@ -682,7 +734,7 @@ static void term_restore(void) {
     }
     if (g_alt_screen) {
         const char *seq = "\x1b[?25h\x1b[0m\x1b[?1049l";
-        (void)!write(STDOUT_FILENO, seq, strlen(seq));
+        term_write(seq, strlen(seq));
         g_alt_screen = false;
     }
 }
@@ -699,7 +751,7 @@ static void term_enter_ui(void) {
     }
     if (isatty(STDOUT_FILENO)) {
         const char *seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
-        (void)!write(STDOUT_FILENO, seq, strlen(seq));
+        term_write(seq, strlen(seq));
         g_alt_screen = true;
     }
 }
@@ -710,11 +762,28 @@ static void get_term_size(int *cols, int *rows) {
         *cols = ws.ws_col;
         *rows = ws.ws_row;
     } else {
-        *cols = 104;
+        *cols = 112;
         *rows = 36;
     }
 }
 
+static bool wait_for_key(double wait_s, char *out_ch) {
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(STDIN_FILENO, &rfds);
+    struct timeval tv;
+    tv.tv_sec = (time_t)wait_s;
+    tv.tv_usec = (suseconds_t)((wait_s - (double)tv.tv_sec) * 1e6);
+
+    int sel = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
+    if (sel > 0 && FD_ISSET(STDIN_FILENO, &rfds)) {
+        if (read(STDIN_FILENO, out_ch, 1) == 1) return true;
+    }
+    return false;
+}
+#endif
+
+#if defined(__linux__) || defined(_WIN32)
 /* Frequenza MHz -> Numero Canale Wi-Fi (2.4 / 5 / 6 GHz) */
 static int freq_to_channel(uint32_t freq) {
     if (freq == 2484) return 14;
@@ -724,6 +793,7 @@ static int freq_to_channel(uint32_t freq) {
     if (freq >= 5955 && freq <= 7115) return (int)((freq - 5950) / 5);
     return 0;
 }
+#endif
 
 static const char *freq_to_band(uint32_t freq) {
     if (freq >= 5925) return "6 GHz";
@@ -875,8 +945,10 @@ static void format_rate_detail(const RateInfo *r, UiLang lang, char *buf, size_t
 }
 
 /* ============================================================================
- * Scoperta interfacce Wi-Fi e info sysfs/rete
+ * Platform Backends (Linux nl80211 / Windows Native Wi-Fi / macOS CoreWLAN)
  * ========================================================================== */
+
+#ifdef __linux__
 
 static bool is_wireless_iface(const char *name) {
     char path[320];
@@ -886,14 +958,14 @@ static bool is_wireless_iface(const char *name) {
     return (n > 0 && (size_t)n < sizeof(path) && access(path, F_OK) == 0);
 }
 
-static int discover_wifi_interfaces(char ifaces[MAX_IFACES][IF_NAMESIZE]) {
+static int discover_wifi_interfaces(char ifaces[MAX_IFACES][WM_IFNAME_LEN]) {
     DIR *dir = opendir("/sys/class/net");
     if (!dir) return 0;
     int count = 0;
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL && count < MAX_IFACES) {
         if (ent->d_name[0] == '.') continue;
-        if (strlen(ent->d_name) >= IF_NAMESIZE) continue;
+        if (strlen(ent->d_name) >= WM_IFNAME_LEN) continue;
         if (is_wireless_iface(ent->d_name)) {
             memcpy(ifaces[count], ent->d_name, strlen(ent->d_name) + 1);
             count++;
@@ -1647,13 +1719,18 @@ static void read_proc_wireless_fallback(const char *ifname, WifiMetrics *m) {
     fclose(f);
 }
 
-static void poll_wifi_metrics(NlContext *nl, const char *ifname, WifiMetrics *m, AppStats *st) {
-    memset(m, 0, sizeof(*m));
-    snprintf(m->ifname, sizeof(m->ifname), "%s", ifname);
-    m->ifindex = if_nametoindex(ifname);
-    snprintf(m->bssid, sizeof(m->bssid), "N/D");
-    snprintf(m->mac_str, sizeof(m->mac_str), "N/D");
+typedef NlContext PlatformCtx;
 
+static void platform_init(PlatformCtx *ctx) {
+    if (!nl_init(ctx)) ctx->sock = -1;
+}
+
+static void platform_close(PlatformCtx *ctx) {
+    nl_close(ctx);
+}
+
+static void platform_poll_raw(PlatformCtx *nl, const char *ifname, WifiMetrics *m) {
+    m->ifindex = if_nametoindex(ifname);
     read_iface_driver(ifname, m->driver, sizeof(m->driver));
     read_iface_ipv4(ifname, m->ipv4, sizeof(m->ipv4));
     read_iface_gateway(ifname, m->gateway, sizeof(m->gateway));
@@ -1718,6 +1795,287 @@ static void poll_wifi_metrics(NlContext *nl, const char *ifname, WifiMetrics *m,
     if (!m->has_signal) {
         read_proc_wireless_fallback(ifname, m);
     }
+}
+
+#elif defined(_WIN32)
+
+typedef struct {
+    HANDLE hClient;
+    int num_guids;
+    GUID guids[MAX_IFACES];
+    char names[MAX_IFACES][WM_IFNAME_LEN];
+    char descs[MAX_IFACES][64];
+} PlatformCtx;
+
+static void win_guid_to_str(const GUID *g, char *buf, size_t sz) {
+    snprintf(buf, sz, "{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+             (unsigned long)g->Data1, (unsigned int)g->Data2, (unsigned int)g->Data3,
+             g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3],
+             g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
+}
+
+static void win_fill_iphlpapi(const GUID *guid, WifiMetrics *m, char *friendly_out, size_t friendly_sz) {
+    char target_guid[64];
+    win_guid_to_str(guid, target_guid, sizeof(target_guid));
+
+    ULONG buf_len = 32768;
+    PIP_ADAPTER_ADDRESSES addrs = (PIP_ADAPTER_ADDRESSES)malloc(buf_len);
+    if (!addrs) return;
+
+    ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+    ULONG ret = GetAdaptersAddresses(AF_INET, flags, NULL, addrs, &buf_len);
+    if (ret == ERROR_BUFFER_OVERFLOW) {
+        PIP_ADAPTER_ADDRESSES resized = (PIP_ADAPTER_ADDRESSES)realloc(addrs, buf_len);
+        if (!resized) { free(addrs); return; }
+        addrs = resized;
+        ret = GetAdaptersAddresses(AF_INET, flags, NULL, addrs, &buf_len);
+    }
+    if (ret != NO_ERROR) {
+        free(addrs);
+        return;
+    }
+
+    for (PIP_ADAPTER_ADDRESSES aa = addrs; aa != NULL; aa = aa->Next) {
+        if (!aa->AdapterName) continue;
+        if (_stricmp(aa->AdapterName, target_guid) != 0) continue;
+
+        if (friendly_out && friendly_sz > 0 && aa->FriendlyName) {
+            WideCharToMultiByte(CP_UTF8, 0, aa->FriendlyName, -1, friendly_out, (int)friendly_sz, NULL, NULL);
+        }
+        if (m) {
+            if (aa->PhysicalAddressLength == 6) {
+                const uint8_t *b = aa->PhysicalAddress;
+                snprintf(m->mac_str, sizeof(m->mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                         b[0], b[1], b[2], b[3], b[4], b[5]);
+            }
+            for (PIP_ADAPTER_UNICAST_ADDRESS ua = aa->FirstUnicastAddress; ua != NULL; ua = ua->Next) {
+                if (ua->Address.lpSockaddr && ua->Address.lpSockaddr->sa_family == AF_INET) {
+                    struct sockaddr_in *sin = (struct sockaddr_in *)ua->Address.lpSockaddr;
+                    inet_ntop(AF_INET, &sin->sin_addr, m->ipv4, (socklen_t)sizeof(m->ipv4));
+                    break;
+                }
+            }
+            for (PIP_ADAPTER_GATEWAY_ADDRESS_LH gw = aa->FirstGatewayAddress; gw != NULL; gw = gw->Next) {
+                if (gw->Address.lpSockaddr && gw->Address.lpSockaddr->sa_family == AF_INET) {
+                    struct sockaddr_in *sin = (struct sockaddr_in *)gw->Address.lpSockaddr;
+                    inet_ntop(AF_INET, &sin->sin_addr, m->gateway, (socklen_t)sizeof(m->gateway));
+                    break;
+                }
+            }
+            MIB_IF_ROW2 row;
+            memset(&row, 0, sizeof(row));
+            row.InterfaceLuid = aa->Luid;
+            if (GetIfEntry2(&row) == NO_ERROR) {
+                m->rx_bytes = row.InOctets;
+                m->tx_bytes = row.OutOctets;
+                m->rx_packets = row.InUcastPkts + row.InNUcastPkts;
+                m->tx_packets = row.OutUcastPkts + row.OutNUcastPkts;
+                m->rx_drop_misc = row.InDiscards + row.InErrors;
+                m->tx_failed = row.OutErrors + row.OutDiscards;
+            }
+        }
+        break;
+    }
+    free(addrs);
+}
+
+static PlatformCtx g_win_ctx_cache;
+
+static void platform_init(PlatformCtx *ctx) {
+    memset(ctx, 0, sizeof(*ctx));
+    DWORD ver = 0;
+    if (WlanOpenHandle(2, NULL, &ver, &ctx->hClient) != ERROR_SUCCESS) {
+        ctx->hClient = NULL;
+    }
+}
+
+static void platform_close(PlatformCtx *ctx) {
+    if (ctx->hClient) {
+        WlanCloseHandle(ctx->hClient, NULL);
+        ctx->hClient = NULL;
+    }
+}
+
+static int discover_wifi_interfaces(char ifaces[MAX_IFACES][WM_IFNAME_LEN]) {
+    memset(&g_win_ctx_cache, 0, sizeof(g_win_ctx_cache));
+    HANDLE hClient = NULL;
+    DWORD ver = 0;
+    if (WlanOpenHandle(2, NULL, &ver, &hClient) != ERROR_SUCCESS) return 0;
+
+    PWLAN_INTERFACE_INFO_LIST pList = NULL;
+    int count = 0;
+    if (WlanEnumInterfaces(hClient, NULL, &pList) == ERROR_SUCCESS && pList) {
+        for (DWORD i = 0; i < pList->dwNumberOfItems && count < MAX_IFACES; i++) {
+            const WLAN_INTERFACE_INFO *info = &pList->InterfaceInfo[i];
+            g_win_ctx_cache.guids[count] = info->InterfaceGuid;
+
+            char desc[64] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, info->strInterfaceDescription, -1,
+                                desc, (int)sizeof(desc), NULL, NULL);
+            snprintf(g_win_ctx_cache.descs[count], sizeof(g_win_ctx_cache.descs[count]), "%s", desc);
+
+            char friendly[WM_IFNAME_LEN] = {0};
+            win_fill_iphlpapi(&info->InterfaceGuid, NULL, friendly, sizeof(friendly));
+            if (friendly[0] != '\0') {
+                snprintf(ifaces[count], WM_IFNAME_LEN, "%s", friendly);
+            } else if (desc[0] != '\0') {
+                snprintf(ifaces[count], WM_IFNAME_LEN, "%.*s", WM_IFNAME_LEN - 1, desc);
+            } else {
+                snprintf(ifaces[count], WM_IFNAME_LEN, "Wi-Fi %d", count + 1);
+            }
+            snprintf(g_win_ctx_cache.names[count], WM_IFNAME_LEN, "%s", ifaces[count]);
+            count++;
+        }
+        WlanFreeMemory(pList);
+    }
+    WlanCloseHandle(hClient, NULL);
+    g_win_ctx_cache.num_guids = count;
+    return count;
+}
+
+static void win_set_phy_flags(RateInfo *r, int phy) {
+    /* DOT11_PHY_TYPE numeric values: 7=HT(Wi-Fi4), 8=VHT(Wi-Fi5), 9=HE(Wi-Fi6), 10=EHT(Wi-Fi7) */
+    if (phy == 10) r->is_eht = true;
+    else if (phy == 9) r->is_he = true;
+    else if (phy == 8) r->is_vht = true;
+    else if (phy == 7) r->is_ht = true;
+}
+
+static void platform_poll_raw(PlatformCtx *ctx, const char *ifname, WifiMetrics *m) {
+    snprintf(m->driver, sizeof(m->driver), "Windows WLAN");
+    snprintf(m->ipv4, sizeof(m->ipv4), "N/A");
+    snprintf(m->gateway, sizeof(m->gateway), "N/A");
+
+    if (!ctx->hClient || g_win_ctx_cache.num_guids == 0) return;
+
+    int idx = 0;
+    for (int i = 0; i < g_win_ctx_cache.num_guids; i++) {
+        if (strcmp(g_win_ctx_cache.names[i], ifname) == 0) {
+            idx = i;
+            break;
+        }
+    }
+    const GUID *guid = &g_win_ctx_cache.guids[idx];
+    if (g_win_ctx_cache.descs[idx][0] != '\0') {
+        snprintf(m->driver, sizeof(m->driver), "%.28s", g_win_ctx_cache.descs[idx]);
+    }
+    win_fill_iphlpapi(guid, m, NULL, 0);
+
+    DWORD data_size = 0;
+    PWLAN_CONNECTION_ATTRIBUTES conn = NULL;
+    WLAN_OPCODE_VALUE_TYPE op_type = wlan_opcode_value_type_invalid;
+    if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_current_connection,
+                           NULL, &data_size, (PVOID *)&conn, &op_type) == ERROR_SUCCESS && conn) {
+        if (conn->isState == wlan_interface_state_connected) {
+            m->connected = true;
+            const WLAN_ASSOCIATION_ATTRIBUTES *aa = &conn->wlanAssociationAttributes;
+
+            ULONG slen = aa->dot11Ssid.uSSIDLength;
+            if (slen >= sizeof(m->ssid)) slen = (ULONG)(sizeof(m->ssid) - 1);
+            memcpy(m->ssid, aa->dot11Ssid.ucSSID, slen);
+            m->ssid[slen] = '\0';
+
+            const uint8_t *b = aa->dot11Bssid;
+            snprintf(m->bssid, sizeof(m->bssid), "%02x:%02x:%02x:%02x:%02x:%02x",
+                     b[0], b[1], b[2], b[3], b[4], b[5]);
+
+            int phy = (int)aa->dot11PhyType;
+            if (aa->ulTxRate > 0) {
+                m->tx_rate.valid = true;
+                m->tx_rate.mbps = (double)aa->ulTxRate / 1000.0;
+                win_set_phy_flags(&m->tx_rate, phy);
+            }
+            if (aa->ulRxRate > 0) {
+                m->rx_rate.valid = true;
+                m->rx_rate.mbps = (double)aa->ulRxRate / 1000.0;
+                win_set_phy_flags(&m->rx_rate, phy);
+            }
+
+            /* Query exact RSSI (dBm) */
+            LONG *pRssi = NULL;
+            DWORD rssi_sz = 0;
+            if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_rssi,
+                                   NULL, &rssi_sz, (PVOID *)&pRssi, &op_type) == ERROR_SUCCESS && pRssi) {
+                m->signal_dbm = (int)(*pRssi);
+                m->has_signal = true;
+                WlanFreeMemory(pRssi);
+            } else {
+                /* Fallback from 0..100 quality */
+                m->signal_dbm = -100 + (int)(aa->wlanSignalQuality / 2);
+                m->has_signal = true;
+            }
+
+            /* Query channel number */
+            ULONG *pCh = NULL;
+            DWORD ch_sz = 0;
+            if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_channel_number,
+                                   NULL, &ch_sz, (PVOID *)&pCh, &op_type) == ERROR_SUCCESS && pCh) {
+                m->channel = (int)(*pCh);
+                WlanFreeMemory(pCh);
+            }
+
+            /* Lookup matching BSSID in BSS list for exact center frequency & beacon period */
+            PWLAN_BSS_LIST bss_list = NULL;
+            if (WlanGetNetworkBssList(ctx->hClient, guid, (PDOT11_SSID)&aa->dot11Ssid,
+                                      aa->dot11BssType, conn->wlanSecurityAttributes.bSecurityEnabled,
+                                      NULL, &bss_list) == ERROR_SUCCESS && bss_list) {
+                for (DWORD k = 0; k < bss_list->dwNumberOfItems; k++) {
+                    const WLAN_BSS_ENTRY *be = &bss_list->wlanBssEntries[k];
+                    if (memcmp(be->dot11Bssid, aa->dot11Bssid, 6) == 0) {
+                        if (be->ulChCenterFrequency > 1000000) {
+                            m->freq_mhz = (uint32_t)(be->ulChCenterFrequency / 1000);
+                            if (m->channel == 0) m->channel = freq_to_channel(m->freq_mhz);
+                        }
+                        if (!m->has_signal && be->lRssi < 0) {
+                            m->signal_dbm = (int)be->lRssi;
+                            m->has_signal = true;
+                        }
+                        if (be->usBeaconPeriod > 0) {
+                            m->beacon_interval = be->usBeaconPeriod;
+                            m->dtim_period = 1;
+                            m->has_bss_param = true;
+                        }
+                        break;
+                    }
+                }
+                WlanFreeMemory(bss_list);
+            }
+            if (m->freq_mhz == 0 && m->channel > 0) {
+                if (m->channel <= 14) m->freq_mhz = (m->channel == 14) ? 2484U : (uint32_t)(2407 + m->channel * 5);
+                else m->freq_mhz = (uint32_t)(5000 + m->channel * 5);
+            }
+        }
+        WlanFreeMemory(conn);
+    }
+}
+
+#elif defined(__APPLE__)
+
+typedef struct { int unused; } PlatformCtx;
+
+static void platform_init(PlatformCtx *ctx) { (void)ctx; }
+static void platform_close(PlatformCtx *ctx) { (void)ctx; }
+
+static int discover_wifi_interfaces(char ifaces[MAX_IFACES][WM_IFNAME_LEN]) {
+    return macos_discover_wifi_interfaces(ifaces);
+}
+
+static void platform_poll_raw(PlatformCtx *ctx, const char *ifname, WifiMetrics *m) {
+    (void)ctx;
+    macos_poll_wifi_metrics(ifname, m);
+}
+
+#else
+#error "Unsupported operating system: WiFiMeter supports Linux, Windows, and macOS."
+#endif
+
+static void poll_wifi_metrics(PlatformCtx *ctx, const char *ifname, WifiMetrics *m, AppStats *st) {
+    memset(m, 0, sizeof(*m));
+    snprintf(m->ifname, sizeof(m->ifname), "%s", ifname);
+    snprintf(m->bssid, sizeof(m->bssid), "N/A");
+    snprintf(m->mac_str, sizeof(m->mac_str), "N/A");
+
+    platform_poll_raw(ctx, ifname, m);
 
     if (m->ssid[0] == '\0') {
         snprintf(m->ssid, sizeof(m->ssid), m->connected ? "(Nascosto)" : "(Disconnesso)");
@@ -2584,7 +2942,7 @@ static void render_dashboard(StrBuf *sb, const WifiMetrics *m, const AppStats *s
 
 static void print_usage(const char *prog, UiLang lang) {
     if (lang == LANG_EN) {
-        printf("WiFiMeter — Live Wi-Fi signal analyzer in pure C (Linux nl80211)\n\n"
+        printf("WiFiMeter — Live Wi-Fi signal analyzer in pure C (Linux / Windows / macOS)\n\n"
                "Usage: %s [options]\n\n"
                "Options:\n"
                "  -i, --interface <name>   Wi-Fi interface (default: auto-detect)\n"
@@ -2606,7 +2964,7 @@ static void print_usage(const char *prog, UiLang lang) {
                "  q / Esc  Quit\n",
                prog);
     } else {
-        printf("WiFiMeter — Analizzatore live segnale Wi-Fi in puro C (Linux nl80211)\n\n"
+        printf("WiFiMeter — Analizzatore live segnale Wi-Fi in puro C (Linux / Windows / macOS)\n\n"
                "Uso: %s [opzioni]\n\n"
                "Opzioni:\n"
                "  -i, --interface <nome>   Interfaccia Wi-Fi (default: rilevamento automatico)\n"
@@ -2631,7 +2989,7 @@ static void print_usage(const char *prog, UiLang lang) {
 }
 
 int main(int argc, char **argv) {
-    char req_iface[IF_NAMESIZE] = {0};
+    char req_iface[WM_IFNAME_LEN] = {0};
     int interval_ms = DEFAULT_INTERVAL_MS;
     bool beep_on = false;
     bool once_mode = false;
@@ -2671,7 +3029,7 @@ int main(int argc, char **argv) {
     }
 
     /* Trova interfacce Wi-Fi */
-    char ifaces[MAX_IFACES][IF_NAMESIZE];
+    char ifaces[MAX_IFACES][WM_IFNAME_LEN];
     int num_ifaces = discover_wifi_interfaces(ifaces);
     int cur_iface = 0;
 
@@ -2686,26 +3044,23 @@ int main(int argc, char **argv) {
         }
         if (!found) {
             if (num_ifaces < MAX_IFACES) {
-                snprintf(ifaces[num_ifaces], IF_NAMESIZE, "%s", req_iface);
+                snprintf(ifaces[num_ifaces], WM_IFNAME_LEN, "%s", req_iface);
                 cur_iface = num_ifaces++;
             } else {
-                snprintf(ifaces[0], IF_NAMESIZE, "%s", req_iface);
+                snprintf(ifaces[0], WM_IFNAME_LEN, "%s", req_iface);
                 cur_iface = 0;
             }
         }
     } else if (num_ifaces == 0) {
         fprintf(stderr, lang == LANG_EN
-                ? "Error: no Wi-Fi interface found in /sys/class/net.\nSpecify one with: %s -i <interface>\n"
-                : "Errore: nessuna interfaccia Wi-Fi trovata in /sys/class/net.\nSpecifica manualmente con: %s -i <interfaccia>\n",
+                ? "Error: no Wi-Fi interface detected.\nSpecify one with: %s -i <interface>\n"
+                : "Errore: nessuna interfaccia Wi-Fi rilevata.\nSpecifica manualmente con: %s -i <interfaccia>\n",
                 argv[0]);
         return 1;
     }
 
-    NlContext nl;
-    bool nl_ok = nl_init(&nl);
-    if (!nl_ok) {
-        nl.sock = -1;
-    }
+    PlatformCtx pctx;
+    platform_init(&pctx);
 
     AppStats stats;
     memset(&stats, 0, sizeof(stats));
@@ -2717,23 +3072,33 @@ int main(int argc, char **argv) {
     memset(&metrics, 0, sizeof(metrics));
 
     if (once_mode) {
-        poll_wifi_metrics(&nl, ifaces[cur_iface], &metrics, &stats);
+#ifdef _WIN32
+        SetConsoleOutputCP(CP_UTF8);
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD mode = 0;
+        if (hOut != INVALID_HANDLE_VALUE && GetConsoleMode(hOut, &mode)) {
+            SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+#endif
+        poll_wifi_metrics(&pctx, ifaces[cur_iface], &metrics, &stats);
         stats_push_sample(&stats, &metrics);
         int cols, rows;
         get_term_size(&cols, &rows);
         render_dashboard(&out, &metrics, &stats, cols, rows, interval_ms, false, beep_on, true, lang);
-        (void)!write(STDOUT_FILENO, out.data, out.len);
+        term_write(out.data, out.len);
         sb_free(&out);
-        nl_close(&nl);
+        platform_close(&pctx);
         return 0;
     }
 
+#ifndef _WIN32
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handle_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGWINCH, &sa, NULL);
+#endif
 
     atexit(term_restore);
     term_enter_ui();
@@ -2741,31 +3106,34 @@ int main(int argc, char **argv) {
     bool paused = false;
     bool force_redraw = true;
     double next_poll = 0.0;
+    int last_cols = 0, last_rows = 0;
 
     while (g_running) {
         double now = now_monotonic();
-        if (g_resized) {
+        int cur_cols = 0, cur_rows = 0;
+        get_term_size(&cur_cols, &cur_rows);
+        if (g_resized || (last_cols > 0 && (cur_cols != last_cols || cur_rows != last_rows))) {
             g_resized = 0;
             const char *clr = "\x1b[2J\x1b[H";
-            (void)!write(STDOUT_FILENO, clr, strlen(clr));
+            term_write(clr, strlen(clr));
             force_redraw = true;
         }
+        last_cols = cur_cols;
+        last_rows = cur_rows;
 
         if (!paused && now >= next_poll) {
-            poll_wifi_metrics(&nl, ifaces[cur_iface], &metrics, &stats);
+            poll_wifi_metrics(&pctx, ifaces[cur_iface], &metrics, &stats);
             bool new_peak = stats_push_sample(&stats, &metrics);
             if (beep_on && new_peak) {
-                (void)!write(STDOUT_FILENO, "\a", 1);
+                term_write("\a", 1);
             }
             next_poll = now + (double)interval_ms / 1000.0;
             force_redraw = true;
         }
 
         if (force_redraw) {
-            int cols, rows;
-            get_term_size(&cols, &rows);
-            render_dashboard(&out, &metrics, &stats, cols, rows, interval_ms, paused, beep_on, false, lang);
-            (void)!write(STDOUT_FILENO, out.data, out.len);
+            render_dashboard(&out, &metrics, &stats, cur_cols, cur_rows, interval_ms, paused, beep_on, false, lang);
+            term_write(out.data, out.len);
             force_redraw = false;
         }
 
@@ -2773,109 +3141,99 @@ int main(int argc, char **argv) {
         if (wait_s < 0.01) wait_s = 0.01;
         if (wait_s > 0.20) wait_s = 0.20;
 
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(STDIN_FILENO, &rfds);
-        struct timeval tv;
-        tv.tv_sec = (time_t)wait_s;
-        tv.tv_usec = (suseconds_t)((wait_s - (double)tv.tv_sec) * 1e6);
-
-        int sel = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
-        if (sel > 0 && FD_ISSET(STDIN_FILENO, &rfds)) {
-            char ch = 0;
-            if (read(STDIN_FILENO, &ch, 1) == 1) {
-                const UiStrings *tr = &STR[lang];
-                switch (ch) {
-                    case 'q':
-                    case 'Q':
-                    case 27: /* ESC */
-                        g_running = 0;
-                        break;
-                    case 'l':
-                    case 'L':
-                        lang = (lang == LANG_IT) ? LANG_EN : LANG_IT;
-                        stats_set_msg(&stats, STR[lang].msg_lang_switched);
-                        force_redraw = true;
-                        break;
-                    case 'b':
-                    case 'B':
-                        if (stats.has_baseline) {
-                            stats.has_baseline = false;
-                            stats_set_msg(&stats, tr->msg_base_off);
-                        } else if (metrics.connected && metrics.has_signal) {
-                            stats.has_baseline = true;
-                            stats.baseline_dbm = stats.has_stats ? stats.ema_dbm : (double)metrics.signal_dbm;
-                            format_wall_time(stats.baseline_time, sizeof(stats.baseline_time));
-                            char msg[96];
-                            snprintf(msg, sizeof(msg), tr->msg_base_set_fmt, stats.baseline_dbm);
-                            stats_set_msg(&stats, msg);
-                        }
-                        force_redraw = true;
-                        break;
-                    case 'm':
-                    case 'M':
-                        add_bookmark(&stats, &metrics, lang);
-                        force_redraw = true;
-                        break;
-                    case 'e':
-                    case 'E':
-                        export_bookmarks_csv(&stats, &metrics, lang);
-                        force_redraw = true;
-                        break;
-                    case 'r':
-                    case 'R':
+        char ch = 0;
+        if (wait_for_key(wait_s, &ch)) {
+            const UiStrings *tr = &STR[lang];
+            switch (ch) {
+                case 'q':
+                case 'Q':
+                case 27: /* ESC */
+                    g_running = 0;
+                    break;
+                case 'l':
+                case 'L':
+                    lang = (lang == LANG_IT) ? LANG_EN : LANG_IT;
+                    stats_set_msg(&stats, STR[lang].msg_lang_switched);
+                    force_redraw = true;
+                    break;
+                case 'b':
+                case 'B':
+                    if (stats.has_baseline) {
+                        stats.has_baseline = false;
+                        stats_set_msg(&stats, tr->msg_base_off);
+                    } else if (metrics.connected && metrics.has_signal) {
+                        stats.has_baseline = true;
+                        stats.baseline_dbm = stats.has_stats ? stats.ema_dbm : (double)metrics.signal_dbm;
+                        format_wall_time(stats.baseline_time, sizeof(stats.baseline_time));
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), tr->msg_base_set_fmt, stats.baseline_dbm);
+                        stats_set_msg(&stats, msg);
+                    }
+                    force_redraw = true;
+                    break;
+                case 'm':
+                case 'M':
+                    add_bookmark(&stats, &metrics, lang);
+                    force_redraw = true;
+                    break;
+                case 'e':
+                case 'E':
+                    export_bookmarks_csv(&stats, &metrics, lang);
+                    force_redraw = true;
+                    break;
+                case 'r':
+                case 'R':
+                    stats_reset(&stats);
+                    stats_set_msg(&stats, tr->msg_reset);
+                    force_redraw = true;
+                    break;
+                case 'a':
+                case 'A':
+                    beep_on = !beep_on;
+                    stats_set_msg(&stats, beep_on ? tr->msg_beep_on : tr->msg_beep_off);
+                    force_redraw = true;
+                    break;
+                case 'p':
+                case 'P':
+                case ' ':
+                    paused = !paused;
+                    if (!paused) next_poll = 0.0;
+                    force_redraw = true;
+                    break;
+                case '+':
+                case '=':
+                    interval_ms -= 100;
+                    if (interval_ms < MIN_INTERVAL_MS) interval_ms = MIN_INTERVAL_MS;
+                    next_poll = 0.0;
+                    force_redraw = true;
+                    break;
+                case '-':
+                case '_':
+                    interval_ms += 100;
+                    if (interval_ms > MAX_INTERVAL_MS) interval_ms = MAX_INTERVAL_MS;
+                    force_redraw = true;
+                    break;
+                case '\t':
+                    if (num_ifaces > 1) {
+                        cur_iface = (cur_iface + 1) % num_ifaces;
                         stats_reset(&stats);
-                        stats_set_msg(&stats, tr->msg_reset);
-                        force_redraw = true;
-                        break;
-                    case 'a':
-                    case 'A':
-                        beep_on = !beep_on;
-                        stats_set_msg(&stats, beep_on ? tr->msg_beep_on : tr->msg_beep_off);
-                        force_redraw = true;
-                        break;
-                    case 'p':
-                    case 'P':
-                    case ' ':
-                        paused = !paused;
-                        if (!paused) next_poll = 0.0;
-                        force_redraw = true;
-                        break;
-                    case '+':
-                    case '=':
-                        interval_ms -= 100;
-                        if (interval_ms < MIN_INTERVAL_MS) interval_ms = MIN_INTERVAL_MS;
+                        stats.has_prev = false;
+                        stats.has_baseline = false;
                         next_poll = 0.0;
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), tr->msg_iface_fmt, ifaces[cur_iface]);
+                        stats_set_msg(&stats, msg);
                         force_redraw = true;
-                        break;
-                    case '-':
-                    case '_':
-                        interval_ms += 100;
-                        if (interval_ms > MAX_INTERVAL_MS) interval_ms = MAX_INTERVAL_MS;
-                        force_redraw = true;
-                        break;
-                    case '\t':
-                        if (num_ifaces > 1) {
-                            cur_iface = (cur_iface + 1) % num_ifaces;
-                            stats_reset(&stats);
-                            stats.has_prev = false;
-                            stats.has_baseline = false;
-                            next_poll = 0.0;
-                            char msg[64];
-                            snprintf(msg, sizeof(msg), tr->msg_iface_fmt, ifaces[cur_iface]);
-                            stats_set_msg(&stats, msg);
-                            force_redraw = true;
-                        }
-                        break;
-                    default:
-                        break;
-                }
+                    }
+                    break;
+                default:
+                    break;
             }
         }
     }
 
     term_restore();
     sb_free(&out);
-    nl_close(&nl);
+    platform_close(&pctx);
     return 0;
 }
