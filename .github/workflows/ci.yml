@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler
+        if: matrix.compiler == 'clang'
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Build with strict warnings (-Werror)
+        run: make CC=${{ matrix.compiler }} CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=c11"
+
+      - name: Smoke test CLI (--help)
+        run: |
+          ./wifimeter --help
+          ./wifimeter --lang it --help
