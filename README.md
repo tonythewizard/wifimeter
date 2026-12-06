@@ -9,7 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/C11-Zero%20Dependencies-00599C.svg" alt="C11 Zero Dependencies" />
   <img src="https://img.shields.io/badge/Linux-nl80211%20Direct-2ea44f.svg" alt="Linux nl80211 Direct" />
-  <a href="README.it.md"><img src="https://img.shields.io/badge/lang-EN%20%7C%20IT-informational.svg" alt="Bilingual EN/IT" /></a>
+  <img src="https://img.shields.io/badge/UI-EN%20%7C%20IT-informational.svg" alt="Bilingual UI EN/IT" />
 </p>
 
 <p align="center">
@@ -133,5 +133,3 @@ wifimeter --once
 ## License
 
 Open-source under the **MIT License** — see [`LICENSE`](LICENSE).
-
-> 🇮🇹 Documentazione in italiano disponibile in [`README.it.md`](README.it.md).
