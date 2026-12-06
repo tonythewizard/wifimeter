@@ -1,4 +1,4 @@
-<h1 align="center">WiFiMeter (<code>wifimeter</code>) — v1.0.0</h1>
+<h1 align="center">WiFiMeter (<code>wifimeter</code>) — v1.0.1</h1>
 
 <p align="center">
   <strong>Real-Time Wi-Fi Signal, MIMO Chain &amp; Link-Health Analyzer for Modem &amp; Antenna Placement — Pure C11 (Linux, Windows &amp; macOS).</strong>
@@ -78,6 +78,8 @@ cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.
 
 .\wifimeter.exe
 ```
+
+> **Windows 11 24H2+ Privacy Note:** Starting with Windows 11 24H2, Microsoft restricts `WlanQueryInterface` SSID/BSSID queries behind Location Services (`ms-settings:privacy-location`) or Administrator privileges. Live signal strength (RSSI in dBm), signal bars, history graph, channel/band, TX/RX link speed, live traffic, IPv4, gateway, and MAC work out of the box without admin or location permission; enable Windows Location or run as Administrator to also display SSID, BSSID, and Wi-Fi standard.
 
 ### macOS (Apple Silicon & Intel)
 Requires Xcode Command Line Tools (`xcode-select --install`):

@@ -25,10 +25,12 @@ typedef struct {
     int8_t gi_code; /* HE/EHT GI enum */
     bool has_mcs;
     bool has_nss;
+    bool has_phy;
 } RateInfo;
 
 typedef struct {
     bool connected;
+    bool ssid_restricted;
     bool from_nl80211;
     char ifname[WM_IFNAME_LEN];
     unsigned int ifindex;

@@ -184,9 +184,10 @@ void macos_poll_wifi_metrics(const char *ifname, WifiMetrics *m) {
             m->tx_rate.mbps = tx_mbps;
             m->tx_rate.width_mhz = m->chan_width_mhz ? m->chan_width_mhz : 20;
             NSInteger phy = (NSInteger)iface.activePHYMode;
-            if (phy == (NSInteger)kCWPHYMode11n) m->tx_rate.is_ht = true;
-            else if (phy == (NSInteger)kCWPHYMode11ac) m->tx_rate.is_vht = true;
-            else if (phy == 6) m->tx_rate.is_he = true; /* kCWPHYMode11ax */
+            if (phy == (NSInteger)kCWPHYMode11n) { m->tx_rate.is_ht = true; m->tx_rate.has_phy = true; }
+            else if (phy == (NSInteger)kCWPHYMode11ac) { m->tx_rate.is_vht = true; m->tx_rate.has_phy = true; }
+            else if (phy == 6) { m->tx_rate.is_he = true; m->tx_rate.has_phy = true; } /* kCWPHYMode11ax */
+            else if (phy > 0) { m->tx_rate.has_phy = true; }
         }
     }
 }

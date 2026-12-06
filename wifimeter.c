@@ -124,6 +124,8 @@ typedef struct {
     const char *lbl_na;
     const char *lbl_hidden;
     const char *lbl_disc_ssid;
+    const char *lbl_loc_req;
+    const char *lbl_protected;
 
     const char *grade_exc;
     const char *grade_great;
@@ -221,6 +223,8 @@ static const UiStrings STR[2] = {
         .lbl_na           = "N/D",
         .lbl_hidden       = "(Nascosto)",
         .lbl_disc_ssid    = "(Disconnesso)",
+        .lbl_loc_req      = "(Posizione/Admin ric.)",
+        .lbl_protected    = "Protetto",
 
         .grade_exc        = "ECCELLENTE",
         .grade_great      = "OTTIMO",
@@ -316,6 +320,8 @@ static const UiStrings STR[2] = {
         .lbl_na           = "N/A",
         .lbl_hidden       = "(Hidden)",
         .lbl_disc_ssid    = "(Disconnected)",
+        .lbl_loc_req      = "(Location/Admin req.)",
+        .lbl_protected    = "Protected",
 
         .grade_exc        = "EXCELLENT",
         .grade_great      = "GREAT",
@@ -665,21 +671,24 @@ static void term_restore(void) {
     if (g_win_mode_saved) {
         HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
         if (hOut != INVALID_HANDLE_VALUE) SetConsoleMode(hOut, g_orig_out_mode);
-        if (g_orig_out_cp) SetConsoleOutputCP(g_orig_out_cp);
         g_win_mode_saved = false;
+    }
+    if (g_orig_out_cp) {
+        SetConsoleOutputCP(g_orig_out_cp);
+        g_orig_out_cp = 0;
     }
 }
 
 static void term_enter_ui(void) {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD mode = 0;
-    g_orig_out_cp = GetConsoleOutputCP();
+    if (!g_orig_out_cp) g_orig_out_cp = GetConsoleOutputCP();
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
     if (hOut != INVALID_HANDLE_VALUE && GetConsoleMode(hOut, &mode)) {
         g_orig_out_mode = mode;
         g_win_mode_saved = true;
-        SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        SetConsoleMode(hOut, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
         const char *seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
         term_write(seq, strlen(seq));
         g_alt_screen = true;
@@ -910,12 +919,13 @@ static void format_duration(uint32_t secs, UiLang lang, char *buf, size_t sz) {
     else snprintf(buf, sz, "%um %02us", m, s);
 }
 
-static const char *detect_wifi_standard(const RateInfo *tx, const RateInfo *rx) {
+static const char *detect_wifi_standard(const RateInfo *tx, const RateInfo *rx, UiLang lang) {
     if (tx->is_eht || rx->is_eht) return "Wi-Fi 7 (802.11be EHT)";
     if (tx->is_he  || rx->is_he)  return "Wi-Fi 6 (802.11ax HE)";
     if (tx->is_vht || rx->is_vht) return "Wi-Fi 5 (802.11ac VHT)";
     if (tx->is_ht  || rx->is_ht)  return "Wi-Fi 4 (802.11n HT)";
-    return "802.11a/b/g (Legacy)";
+    if (tx->has_phy || rx->has_phy) return "802.11a/b/g (Legacy)";
+    return STR[lang].lbl_na;
 }
 
 static void format_rate_detail(const RateInfo *r, UiLang lang, char *buf, size_t sz) {
@@ -939,8 +949,14 @@ static void format_rate_detail(const RateInfo *r, UiLang lang, char *buf, size_t
     } else if (r->has_mcs) {
         snprintf(buf, sz, "%.1f Mbps (%s-MCS%u · %uMHz%s)",
                  r->mbps, gen, r->mcs, r->width_mhz ? r->width_mhz : 20, gi);
+    } else if (r->has_phy && r->width_mhz > 0) {
+        snprintf(buf, sz, "%.1f Mbps (%s · %uMHz)", r->mbps, gen, r->width_mhz);
+    } else if (r->has_phy) {
+        snprintf(buf, sz, "%.1f Mbps (%s)", r->mbps, gen);
+    } else if (r->width_mhz > 0) {
+        snprintf(buf, sz, "%.1f Mbps (%uMHz)", r->mbps, r->width_mhz);
     } else {
-        snprintf(buf, sz, "%.1f Mbps (%s · %uMHz)", r->mbps, gen, r->width_mhz ? r->width_mhz : 20);
+        snprintf(buf, sz, "%.1f Mbps", r->mbps);
     }
 }
 
@@ -1289,7 +1305,10 @@ static void parse_rate_info(void *buf, int len, RateInfo *r) {
         nla = (struct nlattr *)((char *)nla + step);
         rem -= step;
     }
-    if (r->valid && r->width_mhz == 0) r->width_mhz = 20;
+    if (r->valid) {
+        r->has_phy = true;
+        if (r->width_mhz == 0) r->width_mhz = 20;
+    }
 }
 
 static void parse_chain_signal(void *buf, int len, int out[MAX_CHAINS], int *out_count) {
@@ -1814,9 +1833,10 @@ static void win_guid_to_str(const GUID *g, char *buf, size_t sz) {
              g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
 }
 
-static void win_fill_iphlpapi(const GUID *guid, WifiMetrics *m, char *friendly_out, size_t friendly_sz) {
+static void win_fill_iphlpapi(const GUID *guid, WifiMetrics *m, char *friendly_out, size_t friendly_sz, bool *if_up_out) {
     char target_guid[64];
     win_guid_to_str(guid, target_guid, sizeof(target_guid));
+    if (if_up_out) *if_up_out = false;
 
     ULONG buf_len = 32768;
     PIP_ADAPTER_ADDRESSES addrs = (PIP_ADAPTER_ADDRESSES)malloc(buf_len);
@@ -1866,12 +1886,24 @@ static void win_fill_iphlpapi(const GUID *guid, WifiMetrics *m, char *friendly_o
             memset(&row, 0, sizeof(row));
             row.InterfaceLuid = aa->Luid;
             if (GetIfEntry2(&row) == NO_ERROR) {
+                bool is_up = (row.OperStatus == IfOperStatusUp);
+                if (if_up_out) *if_up_out = is_up;
                 m->rx_bytes = row.InOctets;
                 m->tx_bytes = row.OutOctets;
                 m->rx_packets = row.InUcastPkts + row.InNUcastPkts;
                 m->tx_packets = row.OutUcastPkts + row.OutNUcastPkts;
                 m->rx_drop_misc = row.InDiscards + row.InErrors;
                 m->tx_failed = row.OutErrors + row.OutDiscards;
+                if (is_up) {
+                    if (row.TransmitLinkSpeed > 0 && row.TransmitLinkSpeed != (ULONG64)-1) {
+                        m->tx_rate.valid = true;
+                        m->tx_rate.mbps = (double)row.TransmitLinkSpeed / 1e6;
+                    }
+                    if (row.ReceiveLinkSpeed > 0 && row.ReceiveLinkSpeed != (ULONG64)-1) {
+                        m->rx_rate.valid = true;
+                        m->rx_rate.mbps = (double)row.ReceiveLinkSpeed / 1e6;
+                    }
+                }
             }
         }
         break;
@@ -1905,27 +1937,33 @@ static int discover_wifi_interfaces(char ifaces[MAX_IFACES][WM_IFNAME_LEN]) {
     PWLAN_INTERFACE_INFO_LIST pList = NULL;
     int count = 0;
     if (WlanEnumInterfaces(hClient, NULL, &pList) == ERROR_SUCCESS && pList) {
-        for (DWORD i = 0; i < pList->dwNumberOfItems && count < MAX_IFACES; i++) {
-            const WLAN_INTERFACE_INFO *info = &pList->InterfaceInfo[i];
-            g_win_ctx_cache.guids[count] = info->InterfaceGuid;
+        /* Two passes: connected adapters first so auto-detect picks active Wi-Fi */
+        for (int pass = 0; pass < 2; pass++) {
+            for (DWORD i = 0; i < pList->dwNumberOfItems && count < MAX_IFACES; i++) {
+                const WLAN_INTERFACE_INFO *info = &pList->InterfaceInfo[i];
+                bool is_conn = (info->isState == wlan_interface_state_connected);
+                if ((pass == 0 && !is_conn) || (pass == 1 && is_conn)) continue;
 
-            char desc[64] = {0};
-            WideCharToMultiByte(CP_UTF8, 0, info->strInterfaceDescription, -1,
-                                desc, (int)sizeof(desc), NULL, NULL);
-            snprintf(g_win_ctx_cache.descs[count], sizeof(g_win_ctx_cache.descs[count]), "%s", desc);
+                g_win_ctx_cache.guids[count] = info->InterfaceGuid;
 
-            char friendly[WM_IFNAME_LEN] = {0};
-            win_fill_iphlpapi(&info->InterfaceGuid, NULL, friendly, sizeof(friendly));
-            if (friendly[0] != '\0') {
-                snprintf(ifaces[count], WM_IFNAME_LEN, "%s", friendly);
-            } else if (desc[0] != '\0') {
-                snprintf(ifaces[count], WM_IFNAME_LEN, "%.*s", WM_IFNAME_LEN - 1, desc);
-            } else {
-                snprintf(ifaces[count], WM_IFNAME_LEN, "Wi-Fi %d", count + 1);
+                char desc[64] = {0};
+                WideCharToMultiByte(CP_UTF8, 0, info->strInterfaceDescription, -1,
+                                    desc, (int)sizeof(desc), NULL, NULL);
+                snprintf(g_win_ctx_cache.descs[count], sizeof(g_win_ctx_cache.descs[count]), "%s", desc);
+
+                char friendly[WM_IFNAME_LEN] = {0};
+                win_fill_iphlpapi(&info->InterfaceGuid, NULL, friendly, sizeof(friendly), NULL);
+                if (friendly[0] != '\0') {
+                    snprintf(ifaces[count], WM_IFNAME_LEN, "%s", friendly);
+                } else if (desc[0] != '\0') {
+                    snprintf(ifaces[count], WM_IFNAME_LEN, "%.*s", WM_IFNAME_LEN - 1, desc);
+                } else {
+                    snprintf(ifaces[count], WM_IFNAME_LEN, "Wi-Fi %d", count + 1);
+                }
+                memcpy(g_win_ctx_cache.names[count], ifaces[count], WM_IFNAME_LEN);
+                g_win_ctx_cache.names[count][WM_IFNAME_LEN - 1] = '\0';
+                count++;
             }
-            memcpy(g_win_ctx_cache.names[count], ifaces[count], WM_IFNAME_LEN);
-            g_win_ctx_cache.names[count][WM_IFNAME_LEN - 1] = '\0';
-            count++;
         }
         WlanFreeMemory(pList);
     }
@@ -1935,11 +1973,13 @@ static int discover_wifi_interfaces(char ifaces[MAX_IFACES][WM_IFNAME_LEN]) {
 }
 
 static void win_set_phy_flags(RateInfo *r, int phy) {
-    /* DOT11_PHY_TYPE numeric values: 7=HT(Wi-Fi4), 8=VHT(Wi-Fi5), 9=HE(Wi-Fi6), 10=EHT(Wi-Fi7) */
-    if (phy == 10) r->is_eht = true;
-    else if (phy == 9) r->is_he = true;
-    else if (phy == 8) r->is_vht = true;
-    else if (phy == 7) r->is_ht = true;
+    /* DOT11_PHY_TYPE (windot11.h): 4..6=a/b/g, 7=HT(Wi-Fi 4), 8=VHT(Wi-Fi 5),
+     * 9=DMG(11ad), 10=HE(Wi-Fi 6/6E), 11=EHT(Wi-Fi 7) */
+    if (phy == 11) { r->is_eht = true; r->has_phy = true; }
+    else if (phy == 10) { r->is_he = true; r->has_phy = true; }
+    else if (phy == 8) { r->is_vht = true; r->has_phy = true; }
+    else if (phy == 7) { r->is_ht = true; r->has_phy = true; }
+    else if (phy >= 4 && phy <= 6) { r->has_phy = true; }
 }
 
 static void platform_poll_raw(PlatformCtx *ctx, const char *ifname, WifiMetrics *m) {
@@ -1960,13 +2000,35 @@ static void platform_poll_raw(PlatformCtx *ctx, const char *ifname, WifiMetrics 
     if (g_win_ctx_cache.descs[idx][0] != '\0') {
         snprintf(m->driver, sizeof(m->driver), "%.28s", g_win_ctx_cache.descs[idx]);
     }
-    win_fill_iphlpapi(guid, m, NULL, 0);
+    bool if_up = false;
+    win_fill_iphlpapi(guid, m, NULL, 0, &if_up);
 
+    /* 1. Query interface connection state independently: succeeds on Windows 11 24H2+
+     *    even without Location Services permission or Administrator elevation. */
+    WLAN_INTERFACE_STATE *pState = NULL;
+    DWORD state_sz = 0;
+    WLAN_OPCODE_VALUE_TYPE op_type = wlan_opcode_value_type_invalid;
+    if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_interface_state,
+                           NULL, &state_sz, (PVOID *)&pState, &op_type) == ERROR_SUCCESS && pState) {
+        if (*pState == wlan_interface_state_connected) {
+            m->connected = true;
+        }
+        WlanFreeMemory(pState);
+    } else if (if_up) {
+        m->connected = true;
+    }
+
+    /* 2. Query full connection attributes (SSID, BSSID, PHY, TX/RX rate).
+     *    On Windows 11 24H2+, returns ERROR_ACCESS_DENIED (5) unless Location
+     *    Services are enabled or running elevated. */
     DWORD data_size = 0;
     PWLAN_CONNECTION_ATTRIBUTES conn = NULL;
-    WLAN_OPCODE_VALUE_TYPE op_type = wlan_opcode_value_type_invalid;
-    if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_current_connection,
-                           NULL, &data_size, (PVOID *)&conn, &op_type) == ERROR_SUCCESS && conn) {
+    DWORD conn_err = WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_current_connection,
+                                        NULL, &data_size, (PVOID *)&conn, &op_type);
+    ULONG fallback_quality = 0;
+    bool has_fallback_quality = false;
+
+    if (conn_err == ERROR_SUCCESS && conn) {
         if (conn->isState == wlan_interface_state_connected) {
             m->connected = true;
             const WLAN_ASSOCIATION_ATTRIBUTES *aa = &conn->wlanAssociationAttributes;
@@ -1991,29 +2053,8 @@ static void platform_poll_raw(PlatformCtx *ctx, const char *ifname, WifiMetrics 
                 m->rx_rate.mbps = (double)aa->ulRxRate / 1000.0;
                 win_set_phy_flags(&m->rx_rate, phy);
             }
-
-            /* Query exact RSSI (dBm) */
-            LONG *pRssi = NULL;
-            DWORD rssi_sz = 0;
-            if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_rssi,
-                                   NULL, &rssi_sz, (PVOID *)&pRssi, &op_type) == ERROR_SUCCESS && pRssi) {
-                m->signal_dbm = (int)(*pRssi);
-                m->has_signal = true;
-                WlanFreeMemory(pRssi);
-            } else {
-                /* Fallback from 0..100 quality */
-                m->signal_dbm = -100 + (int)(aa->wlanSignalQuality / 2);
-                m->has_signal = true;
-            }
-
-            /* Query channel number */
-            ULONG *pCh = NULL;
-            DWORD ch_sz = 0;
-            if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_channel_number,
-                                   NULL, &ch_sz, (PVOID *)&pCh, &op_type) == ERROR_SUCCESS && pCh) {
-                m->channel = (int)(*pCh);
-                WlanFreeMemory(pCh);
-            }
+            fallback_quality = aa->wlanSignalQuality;
+            has_fallback_quality = true;
 
             /* Lookup matching BSSID in BSS list for exact center frequency & beacon period */
             PWLAN_BSS_LIST bss_list = NULL;
@@ -2041,12 +2082,47 @@ static void platform_poll_raw(PlatformCtx *ctx, const char *ifname, WifiMetrics 
                 }
                 WlanFreeMemory(bss_list);
             }
-            if (m->freq_mhz == 0 && m->channel > 0) {
-                if (m->channel <= 14) m->freq_mhz = (m->channel == 14) ? 2484U : (uint32_t)(2407 + m->channel * 5);
-                else m->freq_mhz = (uint32_t)(5000 + m->channel * 5);
-            }
+        } else {
+            m->connected = false;
         }
         WlanFreeMemory(conn);
+    } else if (conn_err == ERROR_ACCESS_DENIED && m->connected) {
+        m->ssid_restricted = true;
+    }
+
+    /* 3. Query exact RSSI (dBm) and channel independently — both succeed on Win11 24H2+
+     *    even when wlan_intf_opcode_current_connection is restricted by Location privacy. */
+    if (m->connected) {
+        LONG *pRssi = NULL;
+        DWORD rssi_sz = 0;
+        if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_rssi,
+                               NULL, &rssi_sz, (PVOID *)&pRssi, &op_type) == ERROR_SUCCESS && pRssi) {
+            if (*pRssi < 0 && *pRssi > -128) {
+                m->signal_dbm = (int)(*pRssi);
+                m->has_signal = true;
+            }
+            WlanFreeMemory(pRssi);
+        }
+        if (!m->has_signal && has_fallback_quality) {
+            m->signal_dbm = -100 + (int)(fallback_quality / 2);
+            m->has_signal = true;
+        }
+
+        ULONG *pCh = NULL;
+        DWORD ch_sz = 0;
+        if (WlanQueryInterface(ctx->hClient, guid, wlan_intf_opcode_channel_number,
+                               NULL, &ch_sz, (PVOID *)&pCh, &op_type) == ERROR_SUCCESS && pCh) {
+            m->channel = (int)(*pCh);
+            WlanFreeMemory(pCh);
+        }
+
+        if (m->freq_mhz == 0 && m->channel > 0) {
+            if (m->channel <= 14) m->freq_mhz = (m->channel == 14) ? 2484U : (uint32_t)(2407 + m->channel * 5);
+            else m->freq_mhz = (uint32_t)(5000 + m->channel * 5);
+        }
+    } else {
+        m->tx_rate.valid = false;
+        m->rx_rate.valid = false;
     }
 }
 
@@ -2079,7 +2155,11 @@ static void poll_wifi_metrics(PlatformCtx *ctx, const char *ifname, WifiMetrics 
     platform_poll_raw(ctx, ifname, m);
 
     if (m->ssid[0] == '\0') {
-        snprintf(m->ssid, sizeof(m->ssid), m->connected ? "(Nascosto)" : "(Disconnesso)");
+        if (m->ssid_restricted) {
+            snprintf(m->ssid, sizeof(m->ssid), "(Restricted)");
+        } else {
+            snprintf(m->ssid, sizeof(m->ssid), m->connected ? "(Nascosto)" : "(Disconnesso)");
+        }
     }
 
     /* Calcola retry cumulativo e delta live */
@@ -2785,25 +2865,37 @@ static void render_dashboard(StrBuf *sb, const WifiMetrics *m, const AppStats *s
     format_duration(m->connected_time_s, lang, up_str, sizeof(up_str));
 
     const char *ssid_disp = m->ssid;
-    if (strcmp(m->ssid, "(Nascosto)") == 0) ssid_disp = tr->lbl_hidden;
+    if (strcmp(m->ssid, "(Restricted)") == 0) ssid_disp = tr->lbl_loc_req;
+    else if (strcmp(m->ssid, "(Nascosto)") == 0) ssid_disp = tr->lbl_hidden;
     else if (strcmp(m->ssid, "(Disconnesso)") == 0) ssid_disp = tr->lbl_disc_ssid;
+    const char *bssid_disp = (m->ssid_restricted && strcmp(m->bssid, "N/A") == 0)
+                             ? tr->lbl_protected : m->bssid;
 
     snprintf(p_l[0], sizeof(p_l[0]), "%s%s%s%s", C_BOLD, C_CYAN, tr->panel_net, C_RESET);
     snprintf(p_r[0], sizeof(p_r[0]), "%s%s%s%s", C_BOLD, C_CYAN, tr->panel_link, C_RESET);
 
     snprintf(p_l[1], sizeof(p_l[1]), "%sSSID:%s %s%s%s  %sBSSID:%s %s",
-             C_GRAY, C_RESET, C_BOLD C_WHITE, ssid_disp, C_RESET, C_GRAY, C_RESET, m->bssid);
+             C_GRAY, C_RESET, C_BOLD C_WHITE, ssid_disp, C_RESET, C_GRAY, C_RESET, bssid_disp);
     snprintf(p_r[1], sizeof(p_r[1]), "%sTX:%s %s%s%s", C_GRAY, C_RESET, C_WHITE, tx_det, C_RESET);
 
     snprintf(p_l[2], sizeof(p_l[2]), "%sStandard:%s %s%s%s",
-             C_GRAY, C_RESET, C_WHITE, detect_wifi_standard(&m->tx_rate, &m->rx_rate), C_RESET);
+             C_GRAY, C_RESET, C_WHITE, detect_wifi_standard(&m->tx_rate, &m->rx_rate, lang), C_RESET);
     snprintf(p_r[2], sizeof(p_r[2]), "%sRX:%s %s%s%s", C_GRAY, C_RESET, C_WHITE, rx_det, C_RESET);
 
     if (m->freq_mhz > 0) {
-        snprintf(p_l[3], sizeof(p_l[3]),
-                 "%s%s%s %s · Ch %d (%u MHz) · %u MHz",
-                 C_GRAY, tr->lbl_channel, C_RESET, freq_to_band(m->freq_mhz), m->channel,
-                 m->freq_mhz, m->chan_width_mhz ? m->chan_width_mhz : 20);
+        if (m->chan_width_mhz > 0) {
+            snprintf(p_l[3], sizeof(p_l[3]),
+                     "%s%s%s %s · Ch %d (%u MHz) · %u MHz",
+                     C_GRAY, tr->lbl_channel, C_RESET, freq_to_band(m->freq_mhz), m->channel,
+                     m->freq_mhz, m->chan_width_mhz);
+        } else {
+            snprintf(p_l[3], sizeof(p_l[3]),
+                     "%s%s%s %s · Ch %d (%u MHz)",
+                     C_GRAY, tr->lbl_channel, C_RESET, freq_to_band(m->freq_mhz), m->channel,
+                     m->freq_mhz);
+        }
+    } else if (m->channel > 0) {
+        snprintf(p_l[3], sizeof(p_l[3]), "%s%s%s Ch %d", C_GRAY, tr->lbl_channel, C_RESET, m->channel);
     } else {
         snprintf(p_l[3], sizeof(p_l[3]), "%s%s%s %s", C_GRAY, tr->lbl_channel, C_RESET, tr->lbl_na);
     }
@@ -2917,8 +3009,8 @@ static void render_dashboard(StrBuf *sb, const WifiMetrics *m, const AppStats *s
     char foot[512];
     const char *lang_tag = (lang == LANG_EN) ? "EN/it" : "IT/en";
     snprintf(foot, sizeof(foot),
-             "%s[b]%s Baseline  %s[m]%s %s  %s[e]%s CSV  %s[r]%s Reset  "
-             "%s[a]%s Beep  %s[p]%s %s  %s[+/-]%s Speed  %s[Tab]%s Iface  %s[l]%s %s  %s[q]%s %s",
+             "%s[b]%s Baseline %s[m]%s %s %s[e]%s CSV %s[r]%s Reset "
+             "%s[a]%s Beep %s[p]%s %s %s[+/-]%s Speed %s[Tab]%s Iface %s[l]%s %s %s[q]%s %s",
              C_BOLD C_CYAN, C_RESET,
              C_BOLD C_CYAN, C_RESET, tr->foot_save,
              C_BOLD C_CYAN, C_RESET,
@@ -2990,6 +3082,11 @@ static void print_usage(const char *prog, UiLang lang) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    g_orig_out_cp = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);
+    atexit(term_restore);
+#endif
     char req_iface[WM_IFNAME_LEN] = {0};
     int interval_ms = DEFAULT_INTERVAL_MS;
     bool beep_on = false;
