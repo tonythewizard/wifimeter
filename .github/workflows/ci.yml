@@ -41,6 +41,7 @@ jobs:
     name: Windows (${{ matrix.toolchain }})
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix:
         toolchain: [mingw, msvc]
     steps:

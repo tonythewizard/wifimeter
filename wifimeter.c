@@ -1923,7 +1923,8 @@ static int discover_wifi_interfaces(char ifaces[MAX_IFACES][WM_IFNAME_LEN]) {
             } else {
                 snprintf(ifaces[count], WM_IFNAME_LEN, "Wi-Fi %d", count + 1);
             }
-            snprintf(g_win_ctx_cache.names[count], WM_IFNAME_LEN, "%s", ifaces[count]);
+            memcpy(g_win_ctx_cache.names[count], ifaces[count], WM_IFNAME_LEN);
+            g_win_ctx_cache.names[count][WM_IFNAME_LEN - 1] = '\0';
             count++;
         }
         WlanFreeMemory(pList);

@@ -25,7 +25,6 @@ static uint32_t macos_channel_to_freq(NSInteger ch, CWChannelBand band) {
         if (ch >= 1 && ch <= 13) return (uint32_t)(2407 + ch * 5);
     } else if (band == kCWChannelBand5GHz) {
         if (ch >= 32 && ch <= 177) return (uint32_t)(5000 + ch * 5);
-    }
     } else if ((NSInteger)band == 3) { /* kCWChannelBand6GHz */
         if (ch == 2) return 5935;
         if (ch >= 1 && ch <= 233) return (uint32_t)(5950 + ch * 5);
