@@ -1,10 +1,11 @@
-<h1 align="center">WiFiMeter (<code>wifimeter</code>)</h1>
+<h1 align="center">WiFiMeter (<code>wifimeter</code>) — v1.0.0</h1>
 
 <p align="center">
   <strong>Real-Time Wi-Fi Signal, MIMO Chain &amp; Link-Health Analyzer for Modem &amp; Antenna Placement — Pure C11 (Linux, Windows &amp; macOS).</strong>
 </p>
 
 <p align="center">
+  <a href="https://github.com/tonythewizard/wifimeter/releases/latest"><img src="https://img.shields.io/github/v/release/tonythewizard/wifimeter?color=orange" alt="Latest Release" /></a>
   <a href="https://github.com/tonythewizard/wifimeter/actions/workflows/ci.yml"><img src="https://github.com/tonythewizard/wifimeter/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/C11-Zero%20External%20Deps-00599C.svg" alt="C11 Zero External Dependencies" />
@@ -44,7 +45,13 @@ Most Wi-Fi signal tools either show a single crude percentage, shell out to `iw`
 
 ## Quick Start
 
-### Linux
+### Prebuilt Binaries (Recommended)
+Download ready-to-run standalone binaries + `SHA256SUMS.txt` from [**GitHub Releases**](https://github.com/tonythewizard/wifimeter/releases/latest):
+- **Windows (x86_64):** `wifimeter-windows-x86_64.exe` *(standalone, no DLLs required)*
+- **Linux (x86_64):** `wifimeter-linux-x86_64`
+- **macOS (Apple Silicon & Intel):** `wifimeter-macos-universal`
+
+### Build from Source — Linux
 Requires `gcc` (or `clang`), standard Linux headers (`linux/nl80211.h`), and `make` — **no root privileges needed**:
 
 ```bash

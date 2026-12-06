@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux x86_64 binary
+        run: |
+          gcc -O2 -Wall -Wextra -Wpedantic -Werror -std=c11 -o wifimeter-linux-x86_64 wifimeter.c -lm
+          strip wifimeter-linux-x86_64
+          ./wifimeter-linux-x86_64 --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wifimeter-linux-x86_64
+          path: wifimeter-linux-x86_64
+
+  build-windows:
+    name: Build Windows (x86_64 standalone .exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build standalone Windows x86_64 .exe (/MT static CRT)
+        shell: cmd
+        run: |
+          cl /O2 /MT /W3 /utf-8 /Fe:wifimeter-windows-x86_64.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.lib
+          wifimeter-windows-x86_64.exe --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wifimeter-windows-x86_64
+          path: wifimeter-windows-x86_64.exe
+
+  build-macos:
+    name: Build macOS (Universal arm64 + x86_64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Universal macOS binary (Apple Silicon + Intel)
+        run: |
+          clang -O2 -Wall -Wextra -Wpedantic -Werror -std=c11 -arch arm64 -arch x86_64 -c wifimeter.c -o wifimeter.o
+          clang -O2 -Wall -Wextra -Werror -fobjc-arc -arch arm64 -arch x86_64 -c platform_macos.m -o platform_macos.o
+          clang -arch arm64 -arch x86_64 -o wifimeter-macos-universal wifimeter.o platform_macos.o -framework CoreWLAN -framework Foundation -lm
+          strip wifimeter-macos-universal
+          lipo -info wifimeter-macos-universal
+          ./wifimeter-macos-universal --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wifimeter-macos-universal
+          path: wifimeter-macos-universal
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Prepare assets and SHA256SUMS
+        run: |
+          cd dist
+          chmod +x wifimeter-linux-x86_64 wifimeter-macos-universal
+          sha256sum wifimeter-linux-x86_64 wifimeter-macos-universal wifimeter-windows-x86_64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat << 'EOF' > release_notes.md
+          ## WiFiMeter — Prebuilt Cross-Platform Binaries
+
+          Real-time Wi-Fi signal, MIMO chain & link-health TUI analyzer for modem and antenna placement, written in pure C11 with zero third-party dependencies.
+
+          ### Downloads
+          | Platform | Binary | Notes |
+          | --- | --- | --- |
+          | **Windows 10 / 11 (x86_64)** | `wifimeter-windows-x86_64.exe` | Standalone MSVC `/MT` binary (no extra DLLs needed); uses Native Wi-Fi (`wlanapi`) + `iphlpapi` |
+          | **Linux (x86_64)** | `wifimeter-linux-x86_64` | Direct kernel `nl80211` (full MIMO chains, ACK AP, live TX retries, MCS/NSS/GI) |
+          | **macOS (Apple Silicon & Intel)** | `wifimeter-macos-universal` | Universal Mach-O (`arm64` + `x86_64`); uses `CoreWLAN` (native RSSI + hardware noise floor) |
+          | **Checksums** | `SHA256SUMS.txt` | SHA-256 verification hashes for all binaries |
+
+          ### Quick Usage
+          - **Windows:** run `.\wifimeter-windows-x86_64.exe` in Windows Terminal / PowerShell
+          - **Linux:** `chmod +x wifimeter-linux-x86_64 && ./wifimeter-linux-x86_64`
+          - **macOS:** `chmod +x wifimeter-macos-universal && ./wifimeter-macos-universal`
+          - Press **`l`** anytime to switch UI language (`EN` ↔ `IT`), **`b`** to lock Baseline, **`m`** to bookmark positions.
+          EOF
+          gh release create "$TAG" dist/* \
+            --title "WiFiMeter $TAG" \
+            --notes-file release_notes.md
