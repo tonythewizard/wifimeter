@@ -33,7 +33,8 @@ jobs:
       - name: Build standalone Windows x86_64 .exe (/MT static CRT)
         shell: cmd
         run: |
-          cl /O2 /MT /W3 /utf-8 /Fe:wifimeter-windows-x86_64.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.lib
+          rc /nologo /fo wifimeter.res wifimeter.rc
+          cl /O2 /MT /W3 /utf-8 /Fe:wifimeter-windows-x86_64.exe wifimeter.c wifimeter.res wlanapi.lib iphlpapi.lib ws2_32.lib
           wifimeter-windows-x86_64.exe --help
       - uses: actions/upload-artifact@v4
         with:

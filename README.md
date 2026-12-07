@@ -1,4 +1,8 @@
-<h1 align="center">WiFiMeter (<code>wifimeter</code>) — v1.0.1</h1>
+<p align="center">
+  <img src="assets/wifimeter-icon.png" alt="WiFiMeter Logo" width="112" />
+</p>
+
+<h1 align="center">WiFiMeter (<code>wifimeter</code>) — v1.0.2</h1>
 
 <p align="center">
   <strong>Real-Time Wi-Fi Signal, MIMO Chain &amp; Link-Health Analyzer for Modem &amp; Antenna Placement — Pure C11 (Linux, Windows &amp; macOS).</strong>
@@ -71,10 +75,12 @@ Works natively in **Windows Terminal**, PowerShell, or `cmd.exe` — zero extern
 
 ```powershell
 # MinGW-w64 (MSYS2 / GCC)
-gcc -O2 -Wall -Wextra -std=c11 -o wifimeter.exe wifimeter.c -lwlanapi -liphlpapi -lws2_32 -lm
+windres wifimeter.rc -O coff -o wifimeter_res.o
+gcc -O2 -Wall -Wextra -std=c11 -o wifimeter.exe wifimeter.c wifimeter_res.o -lwlanapi -liphlpapi -lws2_32 -lm
 
 # Or MSVC (Developer Command Prompt)
-cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.lib
+rc /nologo /fo wifimeter.res wifimeter.rc
+cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wifimeter.res wlanapi.lib iphlpapi.lib ws2_32.lib
 
 .\wifimeter.exe
 ```

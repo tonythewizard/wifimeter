@@ -689,6 +689,7 @@ static void term_enter_ui(void) {
         g_orig_out_mode = mode;
         g_win_mode_saved = true;
         SetConsoleMode(hOut, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        SetConsoleTitleW(L"WiFiMeter");
         const char *seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
         term_write(seq, strlen(seq));
         g_alt_screen = true;

@@ -2,6 +2,7 @@ UNAME_S := $(shell uname -s 2>/dev/null || echo Windows)
 
 ifeq ($(OS),Windows_NT)
   CC       ?= gcc
+  WINDRES  ?= windres
   CFLAGS   ?= -O2 -Wall -Wextra -Wpedantic -std=c11
   LDFLAGS  ?= -lwlanapi -liphlpapi -lws2_32 -lm
   TARGET   := wifimeter.exe
@@ -27,7 +28,13 @@ PREFIX ?= $(HOME)/.local
 
 all: $(TARGET)
 
-ifeq ($(UNAME_S),Darwin)
+ifeq ($(OS),Windows_NT)
+wifimeter_res.o: wifimeter.rc assets/wifimeter.ico
+	$(WINDRES) wifimeter.rc -O coff -o $@
+
+$(TARGET): wifimeter.c wifimeter_types.h wifimeter_res.o
+	$(CC) $(CFLAGS) -o $@ wifimeter.c wifimeter_res.o $(LDFLAGS)
+else ifeq ($(UNAME_S),Darwin)
 wifimeter.o: wifimeter.c wifimeter_types.h
 	$(CC) $(CFLAGS) -c -o $@ wifimeter.c
 
@@ -44,9 +51,15 @@ endif
 install: $(TARGET)
 	install -d $(PREFIX)/bin
 	install -m 755 $(TARGET) $(PREFIX)/bin/$(TARGET)
+	install -d $(PREFIX)/share/icons/hicolor/scalable/apps
+	install -m 644 assets/wifimeter.svg $(PREFIX)/share/icons/hicolor/scalable/apps/wifimeter.svg
+	install -d $(PREFIX)/share/icons/hicolor/512x512/apps
+	install -m 644 assets/wifimeter-icon.png $(PREFIX)/share/icons/hicolor/512x512/apps/wifimeter.png
 
 uninstall:
 	rm -f $(PREFIX)/bin/$(TARGET)
+	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/wifimeter.svg
+	rm -f $(PREFIX)/share/icons/hicolor/512x512/apps/wifimeter.png
 
 clean:
-	rm -f wifimeter wifimeter.exe wifimeter.o platform_macos.o
+	rm -f wifimeter wifimeter.exe wifimeter.o platform_macos.o wifimeter_res.o wifimeter.res

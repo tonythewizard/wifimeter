@@ -50,7 +50,8 @@ jobs:
         if: matrix.toolchain == 'mingw'
         shell: bash
         run: |
-          gcc -O2 -Wall -Wextra -Wpedantic -Werror -std=c11 -o wifimeter.exe wifimeter.c -lwlanapi -liphlpapi -lws2_32 -lm
+          windres wifimeter.rc -O coff -o wifimeter_res.o
+          gcc -O2 -Wall -Wextra -Wpedantic -Werror -std=c11 -o wifimeter.exe wifimeter.c wifimeter_res.o -lwlanapi -liphlpapi -lws2_32 -lm
           ./wifimeter.exe --help
           ./wifimeter.exe --lang it --help
       - name: Build with MSVC (cl.exe)
@@ -60,6 +61,7 @@ jobs:
         if: matrix.toolchain == 'msvc'
         shell: cmd
         run: |
-          cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wlanapi.lib iphlpapi.lib ws2_32.lib
+          rc /nologo /fo wifimeter.res wifimeter.rc
+          cl /O2 /W3 /utf-8 /Fe:wifimeter.exe wifimeter.c wifimeter.res wlanapi.lib iphlpapi.lib ws2_32.lib
           wifimeter.exe --help
           wifimeter.exe --lang it --help
